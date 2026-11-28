@@ -42,3 +42,6 @@ input[type=datetime-local]::-webkit-date-and-time-value {
 @media (max-width: 360px) {
   .filters, .fields { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* 4.2: 個艦別表示 */
+.galleryModeBar{margin:12px 0;max-width:420px}.shipHistory summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere;padding:8px 0}.shipHistory .photoTile{padding:0;border:0;background:var(--soft);display:block}.shipHistory .photoTile img{display:block}.shipHistory .thumb button{overflow-wrap:anywhere}.shipHistory .pager:empty{display:none}.shipHistory .thumbs{min-width:0}.card .content{min-width:0}.card small{overflow-wrap:anywhere}
