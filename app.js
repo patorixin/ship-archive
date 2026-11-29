@@ -43,7 +43,44 @@ function configSave(){return put('settings',{key:'config',categories,customField
 const title=s=>[s?.number,s?.name].filter(Boolean).join(' ')||'未特定艦船';
 const custom=(scope,includeHidden=false)=>customFields.filter(f=>f.scope===scope&&(includeHidden||!f.hidden));
 function fieldRows(obj,defs,scope){return [...defs.map(([k,l])=>[l,obj?.[k]]),...custom(scope).map(f=>[f.label,obj?.custom?.[f.id]])].filter(x=>x[1]!=null&&x[1]!=='');}
-function searchText(o){return JSON.stringify(o||{}).normalize('NFKC').toLowerCase();}
+// 4.4: search visible field values, not internal IDs or property names.
+const hullCodes=new Set('dd ddg ddh dde ddk dds ddm de deg ff ffg ffm ffl fs fsf lcs cg cgn ca cl cv cvn cva cvl ss ssn ssbn ssg ssgn ssk ssa sst ssv as asr ars asr ms mso msc msf msi mst mss mcl mcm mhc am ams ats ao aoe aor aos aot ag ags agi agm agor agos agb agf agp agc aco at ats atf atg atv ats ats ad ar arl ahr ah lha lhd lph lpd lst lsd lsm lsu lcu lcm lcac lcat lcc lka ak aka akr t-ak t-ao t-ake t-aoe t-agos t-ags t-ah t-epf epf esb epd lp lpv pgg pg pcf pc pt pce pb pp pl plh pm ps cl fl hl hs lm gm yt ytl ytb yn yrd yr yrbm apl ds pu'.split(' '));
+const searchNorm=x=>norm(x).replace(/[‐‑‒–—―−ー－]/g,'-');
+const searchCompact=x=>searchNorm(x).replace(/[\s-]+/g,'');
+function searchValues(o,defs){return [...defs.map(([k])=>o?.[k]),...Object.values(o?.custom||{})].filter(v=>typeof v==='string'||typeof v==='number').map(searchNorm);}
+function hullCodeOf(s){
+    const number=searchNorm(s?.number);
+    // DD-101 / DD 101 / DD101 / T-AO-123, including full-width letters.
+    const fromNumber=number.match(/^([a-z]+(?:-[a-z]+)*)[\s-]*(?=\d)/);
+    if(fromNumber)return fromNumber[1];
+    if(hullCodes.has(number))return number;
+    for(const value of [s?.type,s?.name,s?.shipClass]){
+        const v=searchNorm(value);
+        const m=v.match(/(?:^|[^a-z0-9-])([a-z]+(?:-[a-z]+)*)(?:[\s-]*(?=\d)|(?=$|[^a-z0-9-]))/g)||[];
+        for(const part of m){const code=part.trim().replace(/^[^a-z]+/,'').replace(/[\s-]+$/,'');if(hullCodes.has(code))return code;}
+    }
+    // Only infer from unambiguous user-entered JMSDF ship types, never number ranges.
+    if(searchNorm(s?.category)==='海上自衛隊'){
+        const aliases={'汎用護衛艦':'dd','潜水艦':'ss','ミサイル護衛艦':'ddg','ヘリコプター搭載護衛艦':'ddh','掃海艦':'mso','掃海艇':'msc'};
+        return aliases[searchNorm(s?.type)]||'';
+    }
+    return '';
+}
+function matchesSearch(q,s,r){
+    q=searchNorm(q);if(!q)return true;
+    const sv=searchValues(s,SF),rv=r?searchValues(r,RF):[],values=[...sv,...rv];
+    const code=hullCodeOf(s);
+    const number=searchCompact(s?.number);
+    function match(term){
+        if(hullCodes.has(term))return code===term;
+        if(term.endsWith('*')&&hullCodes.has(term.slice(0,-1)))return code.startsWith(term.slice(0,-1));
+        const full=term.match(/^([a-z]+(?:-[a-z]+)*)[\s-]*(\d+)$/);
+        if(full&&hullCodes.has(full[1]))return code===full[1]&&(number===searchCompact(term)||number===full[2]);
+        return values.some(v=>v.includes(term));
+    }
+    if(hullCodes.has(q)||q.endsWith('*')||/^[a-z]+(?:-[a-z]+)*[\s-]*\d+$/.test(q))return match(q);
+    return match(q)||q.split(/\s+/).every(match);
+}
 function setOptions(id,options,first=null){const s=$(id),v=s.value;s.replaceChildren();if(first!==null){const o=el('option',first);o.value='';s.append(o);}for(const item of options){const [value,label]=Array.isArray(item)?item:[item,item];const o=el('option',label);o.value=value;s.append(o);}if([...s.options].some(o=>o.value===v))s.value=v;}
 function refreshControls(){setOptions('filterCategory',categories,'すべて');setOptions('vesselCategory',categories,'すべて');setOptions('filterLocation',[...new Set(records.map(r=>r.location).filter(Boolean))].sort(cmp),'すべて');setOptions('backupScope',[['all','すべてのデータ'],...Array.from(new Set(records.map(r=>r.date?.slice(0,4)).filter(Boolean))).sort().reverse().map(y=>[y,y+'年の撮影記録']),...Array.from(new Set(records.map(r=>r.date?.slice(0,7)).filter(Boolean))).sort().reverse().map(m=>[m,m+' の撮影記録'])]);setOptions('sort',[['date-desc','撮影日：新しい順'],['date-asc','撮影日：古い順'],...SF.map(([k,l])=>['s:'+k,l+'順']),...RF.filter(([k])=>k!=='date').map(([k,l])=>['r:'+k,l+'順']),...customFields.filter(f=>!f.hidden).map(f=>['c:'+f.scope+':'+f.id,f.label+'順'])]);setOptions('vesselSort',[['name','艦船名順'],['number','艦番号順'],['count','撮影件数：多い順'],...SF.filter(([k])=>!['name','number'].includes(k)).map(([k,l])=>[k,l+'順']),...custom('subject').map(f=>['c:'+f.id,f.label+'順'])]);const dl=$('subjectOptions');dl.replaceChildren(...subjects.map(s=>{const o=el('option');o.value=title(s)+' ｜ '+s.category+' ｜ '+s.id.slice(0,8);return o;}));$('locations').replaceChildren(...[...new Set(records.map(r=>r.location).filter(Boolean))].sort(cmp).map(x=>{const o=el('option');o.value=x;return o;}));}
 function revoke(which){renderToken[which]++;for(const u of urls[which])URL.revokeObjectURL(u);urls[which]=[];}
@@ -60,7 +97,7 @@ function coverFor(s,rs){const ids=rs.flatMap(r=>r.photoIds);return ids.includes(
 function groupGallery(list){const groups=new Map();for(const r of list){if(!groups.has(r.subjectId))groups.set(r.subjectId,[]);groups.get(r.subjectId).push(r);}return [...groups].map(([id,rs])=>({id,rs}));}
 function renderGallery(){
     revoke('gallery');const q=norm($('search').value),cat=$('filterCategory').value,loc=$('filterLocation').value,from=$('filterFrom').value,to=$('filterTo').value,key=$('sort').value;
-    let list=records.filter(r=>{const s=bySubject.get(r.subjectId)||{};return (!q||searchText(s).includes(q)||searchText(r).includes(q))&&(!cat||s.category===cat)&&(!loc||r.location===loc)&&(!from||r.date>=from)&&(!to||r.date<=to);});
+    let list=records.filter(r=>{const s=bySubject.get(r.subjectId)||{};return matchesSearch(q,s,r)&&(!cat||s.category===cat)&&(!loc||r.location===loc)&&(!from||r.date>=from)&&(!to||r.date<=to);});
     list.sort((a,b)=>key==='date-asc'?cmp(a.date,b.date):key==='date-desc'?cmp(b.date,a.date):cmp(sortValue(a,key),sortValue(b,key)));
     const grouped=galleryMode==='ship', items=grouped?groupGallery(list):list;
     $('galleryMode').value=galleryMode;
@@ -80,7 +117,7 @@ function renderGallery(){
     if(!items.length)grid.append(el('p','該当する記録はありません。'));
     pager('galleryPager',items.length,galleryPage,i=>{galleryPage=i;renderGallery();});
 }
-function renderVessels(){revoke('vessels');const q=norm($('vesselSearch').value),cat=$('vesselCategory').value,key=$('vesselSort').value;let list=subjects.filter(s=>(!q||searchText(s).includes(q))&&(!cat||s.category===cat));const val=s=>key.startsWith('c:')?s.custom?.[key.slice(2)]:s[key];list.sort((a,b)=>key==='count'?(recordGroups.get(b.id)?.length||0)-(recordGroups.get(a.id)?.length||0):cmp(val(a),val(b)));vesselPage=Math.max(0,Math.min(vesselPage,Math.ceil(list.length/24)-1));const grid=$('vesselCards');grid.replaceChildren();for(const s of list.slice(vesselPage*24,vesselPage*24+24)){const rs=recordGroups.get(s.id)||[],r=[...rs].sort((a,b)=>cmp(b.date,a.date)).find(x=>x.photoIds.length);const c=el('article',null,'card');photoCover(c,coverFor(s,rs),'vessels',()=>showVessel(s.id));const body=el('div',null,'content');body.append(el('h3',title(s)),el('span',s.category||'不明','tag'),el('p',s.shipClass||''),el('small',rs.length?rs.length+' 回撮影':'未撮影'));const a=el('div',null,'actions');a.append(btn('撮影履歴',()=>showVessel(s.id)),btn('撮影追加',()=>openEntry(null,s.id)));body.append(a);c.append(body);grid.append(c);}if(!list.length)grid.append(el('p','艦船が登録されていません。'));pager('vesselPager',list.length,vesselPage,i=>{vesselPage=i;renderVessels();});}
+function renderVessels(){revoke('vessels');const q=norm($('vesselSearch').value),cat=$('vesselCategory').value,key=$('vesselSort').value;let list=subjects.filter(s=>matchesSearch(q,s)&&(!cat||s.category===cat));const val=s=>key.startsWith('c:')?s.custom?.[key.slice(2)]:s[key];list.sort((a,b)=>key==='count'?(recordGroups.get(b.id)?.length||0)-(recordGroups.get(a.id)?.length||0):cmp(val(a),val(b)));vesselPage=Math.max(0,Math.min(vesselPage,Math.ceil(list.length/24)-1));const grid=$('vesselCards');grid.replaceChildren();for(const s of list.slice(vesselPage*24,vesselPage*24+24)){const rs=recordGroups.get(s.id)||[],r=[...rs].sort((a,b)=>cmp(b.date,a.date)).find(x=>x.photoIds.length);const c=el('article',null,'card');photoCover(c,coverFor(s,rs),'vessels',()=>showVessel(s.id));const body=el('div',null,'content');body.append(el('h3',title(s)),el('span',s.category||'不明','tag'),el('p',s.shipClass||''),el('small',rs.length?rs.length+' 回撮影':'未撮影'));const a=el('div',null,'actions');a.append(btn('撮影履歴',()=>showVessel(s.id)),btn('撮影追加',()=>openEntry(null,s.id)));body.append(a);c.append(body);grid.append(c);}if(!list.length)grid.append(el('p','艦船が登録されていません。'));pager('vesselPager',list.length,vesselPage,i=>{vesselPage=i;renderVessels();});}
 function formFields(container,defs,scope,obj={},disabled=false){container.replaceChildren();for(const [k,l,type='text',required] of [...defs,...custom(scope).map(f=>['custom:'+f.id,f.label,f.type,false])]){const label=el('label',l),input=el(type==='category'?'select':type==='textarea'?'textarea':'input');input.dataset.key=k;input.required=!!required;input.disabled=disabled;if(type==='category'){for(const x of categories){const o=el('option',x);o.value=x;input.append(o);}}else if(type!=='textarea'){input.type=type;if(type==='number')input.step='any';}input.value=(k.startsWith('custom:')?obj.custom?.[k.slice(7)]:obj[k])??(type==='category'?categories[0]:'');if(k==='location')input.setAttribute('list','locations');label.append(input);container.append(label);}}
 function readFields(container,old={}){const out={...old,custom:{...old.custom}};for(const input of container.querySelectorAll('[data-key]')){const k=input.dataset.key;if(k.startsWith('custom:'))out.custom[k.slice(7)]=input.value.trim();else out[k]=input.value.trim();}return out;}
 function startEntry(r=null,s=null){editingRecord=r;entrySubject=s||bySubject.get(r?.subjectId)||null;pending=[];kept=[...(r?.photoIds||[])];editPhotoPage=0;scan++;exifDate=null;$('entryForm').reset();$('entryTitle').textContent=r?'撮影記録を編集':'新規撮影記録';$('subjectLookup').value=entrySubject?title(entrySubject)+' ｜ '+entrySubject.category+' ｜ '+entrySubject.id.slice(0,8):'';formFields($('entrySubjectFields'),SF,'subject',entrySubject||{},!!entrySubject);formFields($('recordFields'),RF,'record',r||{});$('allowNoPhoto').checked=!!r&&!kept.length;$('subjectStatus').textContent=entrySubject?'既存艦船：'+title(entrySubject)+'（基本情報は個艦一覧から編集）':'新規艦船として登録します。';$('exifStatus').textContent='';$('applyDate').hidden=true;renderEditPhotos();}
